@@ -3,7 +3,7 @@ use std::{collections::HashMap, io, process};
 use backtrace::Backtrace;
 use serde_json::{json, Result, Value};
 
-use jsonschema::{Draft, Evaluation, Retrieve, Uri, Validator};
+use jsonschema::{Draft, Evaluation, Registry, Retrieve, Uri, Validator};
 
 struct InMemoryRetriever {
     registry: serde_json::Value,
@@ -67,6 +67,22 @@ fn test_result(compiled: &Validator, instance: &Value, output: &str) -> Value {
     }
 }
 
+fn build(draft: Draft, case: &Value) -> std::result::Result<Validator, Box<dyn std::error::Error>> {
+    let resources = &case["registry"];
+    let registry = Registry::new()
+        .draft(draft)
+        .retriever(InMemoryRetriever {
+            registry: resources.to_owned(),
+        })
+        .extend(resources.as_object().into_iter().flatten())?
+        .prepare()?;
+    let compiled = jsonschema::options()
+        .with_draft(draft)
+        .with_registry(&registry)
+        .build(&case["schema"])?;
+    Ok(compiled)
+}
+
 fn main() -> Result<()> {
     let dialects = HashMap::from([
         (
@@ -92,7 +108,7 @@ fn main() -> Result<()> {
     ]);
 
     let mut started = false;
-    let mut options = jsonschema::options().with_draft(Draft::Draft202012);
+    let mut draft = Draft::Draft202012;
 
     for line in io::stdin().lines() {
         let request: serde_json::Value = serde_json::from_str(&line.expect("No input!"))?;
@@ -133,8 +149,7 @@ fn main() -> Result<()> {
                     panic!("Not started!")
                 };
                 let dialect = request["dialect"].as_str().expect("Bad dialect!");
-                options = jsonschema::options()
-                    .with_draft(*dialects.get(dialect).expect("No such draft!"));
+                draft = *dialects.get(dialect).expect("No such draft!");
                 let response = json!({"ok": true});
                 println!("{}", response);
             }
@@ -144,13 +159,7 @@ fn main() -> Result<()> {
                 };
                 let case = &request["case"];
 
-                let registry = &case["registry"];
-                let retriever = InMemoryRetriever {
-                    registry: registry.to_owned(),
-                };
-                options = options.with_retriever(retriever);
-
-                let response = match options.build(&case["schema"]) {
+                let response = match build(draft, case) {
                     Ok(compiled) => {
                         let output = request
                             .get("output")
